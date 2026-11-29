@@ -56,6 +56,21 @@ function lockEditor() {
   setStatus('');
 }
 
+// Read a saved file fresh, so an old cached copy is never returned
+async function fetchFresh(bucket, path) {
+  try {
+    const { data, error } = await sb.storage.from(bucket).createSignedUrl(path, 120);
+    if (!error && data && data.signedUrl) {
+      const sep = data.signedUrl.indexOf('?') === -1 ? '?' : '&';
+      const r = await fetch(data.signedUrl + sep + 't=' + Date.now(), { cache: 'no-store' });
+      if (r.ok) return await r.text();
+    }
+  } catch (e) { /* fall back below */ }
+  const { data, error } = await sb.storage.from(bucket).download(path);
+  if (error) throw error;
+  return await data.text();
+}
+
 // Draw the original Word file with its real formatting
 async function renderOriginal() {
   if (htmlFrame) {
@@ -129,39 +144,122 @@ async function showFile(ext) {
 
 // ---------- HTML activities (can be saved and submitted) ----------
 
-// This small script is added inside the activity page. It can report what the
-// learner typed (a snapshot) and can lock the page after submitting.
-// It is added again every time the page opens, and removed from every saved copy.
-const HELPER_SCRIPT =
-  '<script id="eshy-helper">(function(){' +
-  'function snap(){' +
-    'document.querySelectorAll("input").forEach(function(el){' +
-      'var t=(el.type||"").toLowerCase();' +
-      'if(t==="checkbox"||t==="radio"){' +
-        'if(el.checked){el.setAttribute("checked","checked");}else{el.removeAttribute("checked");}' +
-      '}else if(t!=="file"&&t!=="password"){el.setAttribute("value",el.value);}' +
-    '});' +
-    'document.querySelectorAll("textarea").forEach(function(el){el.textContent=el.value;});' +
-    'document.querySelectorAll("select option").forEach(function(o){' +
-      'if(o.selected){o.setAttribute("selected","selected");}else{o.removeAttribute("selected");}' +
-    '});' +
-    'var copy=document.documentElement.cloneNode(true);' +
-    'var h=copy.querySelector("#eshy-helper");if(h){h.remove();}' +
-    'return "<!DOCTYPE html>"+copy.outerHTML;' +
-  '}' +
-  'function lock(){' +
-    'document.querySelectorAll("input,textarea,select,button").forEach(function(el){el.disabled=true;});' +
-    'document.querySelectorAll("[contenteditable]").forEach(function(el){el.setAttribute("contenteditable","false");});' +
-  '}' +
-  'window.addEventListener("message",function(e){' +
-    'var d=e.data;if(!d||!d.eshy){return;}' +
-    'if(d.eshy==="getSnapshot"){parent.postMessage({eshy:"snapshot",id:d.id,html:snap()},"*");}' +
-    'if(d.eshy==="lock"){lock();}' +
-  '});' +
-  'function tell(){parent.postMessage({eshy:"dirty"},"*");}' +
-  'document.addEventListener("input",tell,true);' +
-  'document.addEventListener("change",tell,true);' +
-  '})();<' + '/script>';
+// This function runs INSIDE the activity page (it is copied into it).
+// It captures a snapshot of everything the learner changed, and adds a plain
+// "Answers submitted" list at the end of the saved copy.
+function eshyHelper() {
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function clean(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+  function labelFor(el) {
+    var text = '';
+    if (el.id) {
+      var l = document.querySelector('label[for="' + el.id.replace(/"/g, '') + '"]');
+      if (l) text = clean(l.textContent);
+    }
+    if (!text && el.getAttribute('aria-label')) text = clean(el.getAttribute('aria-label'));
+    var t = (el.type || '').toLowerCase();
+    if (!text && (t === 'radio' || t === 'checkbox')) {
+      var box = el.closest('fieldset,li,.question,.quiz-question,.q,.card,div');
+      if (box) text = clean(box.textContent).slice(0, 110);
+    }
+    if (!text) {
+      var wrap = el.closest('label');
+      if (wrap) text = clean(wrap.textContent).slice(0, 110);
+    }
+    if (!text && el.placeholder) text = clean(el.placeholder);
+    if (!text && el.name) text = clean(el.name);
+    if (!text && el.id) text = clean(el.id);
+    if (!text) {
+      var prev = el.previousElementSibling;
+      if (prev) text = clean(prev.textContent).slice(0, 110);
+    }
+    return text || 'Answer';
+  }
+
+  function snap() {
+    var fields = 0, filled = 0, rows = [];
+    document.querySelectorAll('input,textarea,select').forEach(function (el) {
+      var t = (el.type || '').toLowerCase();
+      if (['button', 'submit', 'reset', 'hidden', 'file', 'password', 'image'].indexOf(t) !== -1) return;
+      fields++;
+      if (t === 'checkbox' || t === 'radio') {
+        if (el.checked) {
+          el.setAttribute('checked', 'checked');
+          filled++;
+          rows.push([labelFor(el), 'Selected' + (el.value && el.value !== 'on' ? ': ' + el.value : '')]);
+        } else {
+          el.removeAttribute('checked');
+        }
+      } else if (el.tagName === 'SELECT') {
+        var chosen = [];
+        for (var i = 0; i < el.options.length; i++) {
+          var o = el.options[i];
+          if (o.selected) { o.setAttribute('selected', 'selected'); chosen.push(clean(o.text)); }
+          else { o.removeAttribute('selected'); }
+        }
+        if (el.selectedIndex > 0 || (chosen.length && el.value !== '')) {
+          filled++;
+          rows.push([labelFor(el), chosen.join(', ')]);
+        }
+      } else {
+        el.setAttribute('value', el.value);
+        if (el.tagName === 'TEXTAREA') el.textContent = el.value;
+        if (el.value.trim() !== '') {
+          filled++;
+          rows.push([labelFor(el), el.value]);
+        }
+      }
+    });
+
+    var copy = document.documentElement.cloneNode(true);
+    var h = copy.querySelector('#eshy-helper'); if (h) h.remove();
+    var old = copy.querySelector('#eshy-summary'); if (old) old.remove();
+
+    var sum = '<div id="eshy-summary" style="margin:30px auto 20px;max-width:900px;padding:16px;border:2px solid #2563eb;border-radius:10px;background:#f8fafc;color:#111;font-family:Arial,sans-serif;font-size:15px">' +
+      '<h2 style="margin:0 0 10px;font-size:18px;color:#14306b">Answers submitted (' + filled + ')</h2>';
+    if (!rows.length) {
+      sum += '<p>No typed or selected answers were found in this activity.</p>';
+    } else {
+      sum += '<table style="width:100%;border-collapse:collapse">';
+      rows.forEach(function (r) {
+        sum += '<tr><td style="border:1px solid #cbd5e1;padding:6px;vertical-align:top;width:50%">' + esc(r[0]) +
+               '</td><td style="border:1px solid #cbd5e1;padding:6px;vertical-align:top;white-space:pre-wrap"><b>' + esc(r[1]) + '</b></td></tr>';
+      });
+      sum += '</table>';
+    }
+    sum += '</div>';
+
+    var body = copy.querySelector('body');
+    if (body) body.insertAdjacentHTML('beforeend', sum);
+    return { html: '<!DOCTYPE html>' + copy.outerHTML, fields: fields, filled: filled };
+  }
+
+  function lock() {
+    document.querySelectorAll('input,textarea,select,button').forEach(function (el) { el.disabled = true; });
+    document.querySelectorAll('[contenteditable]').forEach(function (el) { el.setAttribute('contenteditable', 'false'); });
+  }
+
+  // Remove the answers list when a saved copy is reopened for editing
+  var s = document.getElementById('eshy-summary'); if (s) s.remove();
+
+  window.addEventListener('message', function (e) {
+    var d = e.data; if (!d || !d.eshy) return;
+    if (d.eshy === 'getSnapshot') {
+      var r;
+      try { r = snap(); } catch (err) { r = { html: '', fields: 0, filled: 0, error: String(err) }; }
+      parent.postMessage({ eshy: 'snapshot', id: d.id, html: r.html, fields: r.fields, filled: r.filled, error: r.error || '' }, '*');
+    }
+    if (d.eshy === 'lock') lock();
+  });
+  function tell() { parent.postMessage({ eshy: 'dirty' }, '*'); }
+  ['input', 'change', 'click', 'keyup'].forEach(function (n) { document.addEventListener(n, tell, true); });
+}
+
+const HELPER_SCRIPT = '<script id="eshy-helper">(' + eshyHelper.toString() + ')();<' + '/script>';
 
 // Put the helper script into the activity's HTML
 function withHelper(html) {
@@ -184,7 +282,8 @@ function getFrameSnapshot() {
       if (!d || d.eshy !== 'snapshot' || d.id !== id) return;
       clearTimeout(timer);
       window.removeEventListener('message', onMessage);
-      resolve(d.html);
+      if (d.error || !d.html) return reject(new Error('Could not read the activity: ' + (d.error || 'empty')));
+      resolve({ html: d.html, fields: d.fields, filled: d.filled });
     }
     window.addEventListener('message', onMessage);
     htmlFrame.contentWindow.postMessage({ eshy: 'getSnapshot', id: id }, '*');
@@ -209,8 +308,7 @@ async function showHtml(ext) {
 
   let startHtml = originalHtml;
   if (sub && sub.file_path) {
-    const saved = await sb.storage.from('submissions').download(sub.file_path);
-    if (!saved.error && saved.data) startHtml = await saved.data.text();
+    try { startHtml = await fetchFresh('submissions', sub.file_path); } catch (e) { startHtml = originalHtml; }
   }
 
   // Word-only buttons are not needed here
@@ -347,9 +445,7 @@ async function init() {
 
   try {
     if (sub && sub.file_path) {
-      const { data: blob, error } = await sb.storage.from('submissions').download(sub.file_path);
-      if (error) throw error;
-      loadSaved(await blob.text());
+      loadSaved(await fetchFresh('submissions', sub.file_path));
     } else {
       await renderOriginal();
     }
@@ -379,15 +475,32 @@ async function save(status, silent) {
   if (!silent) saveBtn.disabled = true;
   setStatus('Saving...');
 
-  // What gets saved: the learner's answers from the HTML activity, or the Word editor
-  let content;
-  try {
-    content = htmlFrame ? await getFrameSnapshot() : editor.innerHTML;
-  } catch (err) {
+  function done() {
     saving = false;
     saveBtn.disabled = false;
+  }
+
+  // What gets saved: the learner's answers from the HTML activity, or the Word editor
+  let content;
+  let counts = null;
+  try {
+    if (htmlFrame) {
+      const snap = await getFrameSnapshot();
+      content = snap.html;
+      counts = snap;
+    } else {
+      content = editor.innerHTML;
+    }
+  } catch (err) {
+    done();
     setStatus('Save failed: ' + err.message);
     return false;
+  }
+
+  // Warn before submitting an activity with no detected answers
+  if (counts && status === 'submitted' && counts.filled === 0) {
+    const ok = confirm('No typed or selected answers were detected in this activity. Submit anyway?');
+    if (!ok) { done(); setStatus('Not submitted'); return false; }
   }
 
   const path = user.id + '/' + docId + '.html';
@@ -395,6 +508,7 @@ async function save(status, silent) {
 
   const { error: upErr } = await sb.storage.from('submissions').upload(path, blob, {
     upsert: true,
+    cacheControl: '0',
     contentType: 'text/html'
   });
   let dbErr = null;
@@ -409,15 +523,16 @@ async function save(status, silent) {
     dbErr = res.error;
   }
 
-  saving = false;
-  saveBtn.disabled = false;
+  done();
 
   if (upErr || dbErr) {
     setStatus('Save failed: ' + (upErr || dbErr).message);
     return false;
   }
   dirty = false;
-  setStatus('Saved at ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  let msg = 'Saved at ' + new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (counts) msg += ' - ' + counts.filled + ' answer' + (counts.filled === 1 ? '' : 's') + ' captured';
+  setStatus(msg);
   return true;
 }
 
