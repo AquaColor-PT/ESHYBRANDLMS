@@ -6,7 +6,7 @@
 <title>My Dashboard - Workplace</title>
 <link rel="icon" type="image/png" href="logo.png">
 <style>
-:root{--navy:#14306b;--blue:#2563eb;--bg:#f4f7fc;--tx:#1b2333;--mu:#5b667a;--card:#fff;--bd:#dbe3f0;--ok:#16a34a;--warn:#d97706}
+:root{--navy:#14306b;--blue:#2563eb;--bg:#f4f7fc;--tx:#1b2333;--mu:#5b667a;--card:#fff;--bd:#dbe3f0;--ok:#16a34a;--warn:#d97706;--danger:#dc2626}
 @media(prefers-color-scheme:dark){:root{--navy:#a9c3ff;--bg:#0f1420;--tx:#eaeef8;--mu:#9aa6bd;--card:#182030;--bd:#2b3650}}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:system-ui,'Segoe UI',Arial,sans-serif;background:var(--bg);color:var(--tx);line-height:1.5}
@@ -18,6 +18,8 @@ header{background:var(--card);border-bottom:1px solid var(--bd)}
 .links{display:flex;gap:8px}
 .btn{display:inline-block;padding:9px 16px;border-radius:10px;font-weight:600;font-size:14px;border:2px solid var(--blue);cursor:pointer;background:transparent;color:var(--blue)}
 .btn.fill{background:var(--blue);color:#fff}
+.btn.small{padding:6px 12px;font-size:13px}
+.btn:disabled{opacity:.6;cursor:not-allowed}
 main{max-width:1000px;margin:0 auto;padding:30px 20px}
 .welcome h1{font-size:26px;color:var(--navy)}
 .welcome p{color:var(--mu);margin-top:4px}
@@ -30,10 +32,27 @@ h2{font-size:20px;margin:24px 0 12px;color:var(--navy)}
 .doc{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .doc h3{font-size:17px}
 .doc small{color:var(--mu)}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
 .badge{display:inline-block;font-size:12px;font-weight:700;padding:3px 10px;border-radius:99px;margin-left:8px;color:#fff;background:var(--mu)}
 .badge.progress{background:var(--warn)}.badge.done{background:var(--ok)}
 .empty{background:var(--card);border:1px dashed var(--bd);border-radius:12px;padding:30px;text-align:center;color:var(--mu)}
 #loading{text-align:center;padding:60px;color:var(--mu)}
+
+/* Uploads area under each task */
+.uploads{flex-basis:100%;border-top:1px solid var(--bd);padding-top:12px;margin-top:4px}
+.uploads-head{font-size:13px;font-weight:700;color:var(--mu);margin-bottom:6px}
+.file-list{display:grid;gap:6px}
+.file-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bg);border:1px solid var(--bd);border-radius:8px;padding:6px 10px;font-size:14px}
+.file-name{word-break:break-all}
+.file-name small{margin-left:6px}
+.file-actions{display:flex;gap:12px}
+.file-actions button{background:none;border:none;cursor:pointer;font-size:13px;font-weight:600;color:var(--blue)}
+.file-actions button.remove{color:var(--danger)}
+.file-none{font-size:13px;color:var(--mu)}
+.upload-msg{font-size:13px;margin-top:6px;color:var(--mu)}
+.upload-msg.error{color:var(--danger)}
+.upload-msg.ok{color:var(--ok)}
+
 @media(max-width:520px){.stats{grid-template-columns:1fr}}
 </style>
 </head>
@@ -55,7 +74,7 @@ h2{font-size:20px;margin:24px 0 12px;color:var(--navy)}
   <div id="content" style="display:none">
     <div class="welcome">
       <h1>Welcome, <span id="userName"></span></h1>
-      <p>Open a document, complete it online, save your work and submit when you are done.</p>
+      <p>Open a document, complete it online, save your work and submit when you are done. You can also upload your own files next to each task.</p>
     </div>
 
     <div class="stats">
